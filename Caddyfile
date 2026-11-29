@@ -1,8 +1,11 @@
 # GEN gateway: the only thing on the droplet that listens on a public port.
 # It finds the other projects' containers by name on the shared docker network "gen-gateway":
-#   gen-api:8000   FastAPI            (gen-backend/backend)
-#   gen-web:3000   the website        (garuda-empowerment-network)
-#   gen-cms:1337   Strapi, optional   (gen-cms)
+#   gen-web:3000         the website        (garuda-empowerment-network)
+#   gen-api:8000         accounts API       (gen-backend/backend)     /api
+#   gen-community:8000   community API      (gen-community)           /api/community
+#   gen-content:8000     content API        (gen-content)             /api/content
+#   gen-mentoring:8000   mentoring API      (gen-mentoring)           /api/mentoring
+#   gen-cms:1337         Strapi, optional   (gen-cms)                 its own hostname
 #
 # SITE_ADDRESS  every address the gateway answers on, comma separated.
 #     ":80"                                   plain HTTP on the droplet's IP (the default)
@@ -22,16 +25,17 @@
 	}
 }
 
-(api) {
+# One GEN API: import service <container:port> <largest request body>
+(service) {
 	# /cms/* is where the CMS pushes published content. It does that inside the docker
 	# network; from outside the route does not exist.
 	@cms_sync path /cms /cms/*
 	respond @cms_sync 404
 
 	request_body {
-		max_size 2MB
+		max_size {args[1]}
 	}
-	reverse_proxy gen-api:8000
+	reverse_proxy {args[0]}
 }
 
 {$SITE_ADDRESS::80} {
@@ -53,16 +57,40 @@
 	}
 
 	handle {
-		# /api/... -> FastAPI. The prefix is stripped here; the API knows about it
-		# through ROOT_PATH=/api.
-		handle_path /api/* {
-			import api
+		# /api/<service>/... -> that service's API. The prefix is stripped here; each API
+		# knows its own through ROOT_PATH. Caddy tries the longest prefix first, so these
+		# win over the plain /api/* below.
+		handle_path /api/community/* {
+			import service gen-community:8000 2MB
+		}
+		handle_path /api/content/* {
+			import service gen-content:8000 2MB
+		}
+		# Mentoring takes CV uploads (PDF, 5 MB at most), hence the larger body.
+		handle_path /api/mentoring/* {
+			import service gen-mentoring:8000 6MB
 		}
 
-		# API-only hostnames: the same API without the /api prefix.
+		# /api/... -> the accounts API (ROOT_PATH=/api).
+		handle_path /api/* {
+			import service gen-api:8000 2MB
+		}
+
+		# API-only hostnames: the same APIs without the /api prefix.
 		@api_host host {$API_HOSTS:api.invalid}
 		handle @api_host {
-			import api
+			handle_path /community/* {
+				import service gen-community:8000 2MB
+			}
+			handle_path /content/* {
+				import service gen-content:8000 2MB
+			}
+			handle_path /mentoring/* {
+				import service gen-mentoring:8000 6MB
+			}
+			handle {
+				import service gen-api:8000 2MB
+			}
 		}
 
 		# Everything else is the website.
